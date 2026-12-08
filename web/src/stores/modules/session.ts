@@ -10,11 +10,8 @@ import {
   get_session_list,
   update_session,
 } from '@/api';
-import { useUserStore } from './user';
-
 export const useSessionStore = defineStore('session', () => {
   const router = useRouter();
-  const userStore = useUserStore();
 
   // 当前选中的会话信息
   const currentSession = ref<ChatSessionVo | null>(null);
@@ -54,7 +51,6 @@ export const useSessionStore = defineStore('session', () => {
 
     try {
       const params: GetSessionListParams = {
-        user_id: userStore.userInfo?.userId as number,
         cur_page: page,
         page_size: pageSize.value,
         // isAsc: 'desc',
@@ -104,16 +100,6 @@ export const useSessionStore = defineStore('session', () => {
 
   // 发送消息后创建新会话
   const createSessionList = async (data: Omit<CreateSessionDTO, 'id'>) => {
-    // if (!userStore.token) {
-    //   router.replace({
-    //     name: 'chatWithId',
-    //     params: {
-    //       id: 'not_login',
-    //     },
-    //   });
-    //   return;
-    // }
-
     try {
       const res = await create_session(data);
       // 创建会话后立刻查询列表会话
@@ -130,14 +116,15 @@ export const useSessionStore = defineStore('session', () => {
       const newSessionRes = await get_session(`${res.data}`);
       setCurrentSession(newSessionRes.data);
 
-      // 跳转聊天页
-      router.replace({
-        name: 'chatWithId',
-        params: { id: `${res.data}` },
+      // 跳转聊天页，会话 id 走 query 参数
+      await router.replace({
+        name: 'chat',
+        query: { sessionId: `${res.data}` },
       });
     }
     catch (error) {
       console.error('createSessionList错误:', error);
+      throw error;
     }
   };
 
@@ -198,17 +185,13 @@ export const useSessionStore = defineStore('session', () => {
     }
   };
 
-  // 生成会话标题相关状态和方法
-  const shouldGenerateTitle = ref(false);
-
-  // 触发生成标题
-  const triggerGenerateTitle = () => {
-    shouldGenerateTitle.value = true;
-  };
-
-  // 重置生成标题状态
-  const resetGenerateTitle = () => {
-    shouldGenerateTitle.value = false;
+  // 用后端生成的标题更新本地会话（列表 + 当前选中）
+  const updateConvTitle = (convId: string, title: string) => {
+    const item = sessionList.value.find(s => s.conv_id === convId);
+    if (item) item.title = title;
+    if (currentSession.value?.conv_id === convId) {
+      currentSession.value = { ...currentSession.value, title };
+    }
   };
 
   // 在获取会话列表后添加预处理逻辑（示例）
@@ -262,9 +245,7 @@ export const useSessionStore = defineStore('session', () => {
     loadMoreSessions,
     updateSession,
     deleteSessions,
-    // 生成标题相关
-    shouldGenerateTitle,
-    triggerGenerateTitle,
-    resetGenerateTitle,
+    // 标题更新
+    updateConvTitle,
   };
 });

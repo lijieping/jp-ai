@@ -26,6 +26,3 @@ export function delete_session(ids: string[]) {
   return del(`/conversation/${ids}`).json();
 }
 
-export function generate_session_title(sessionId: string) {
-  return post(`/conversation/${sessionId}/title`).json();
-}

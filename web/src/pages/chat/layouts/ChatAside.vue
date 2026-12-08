@@ -3,7 +3,7 @@
 import type { ConversationItem } from 'vue-element-plus-x/types/Conversations';
 import type { ChatSessionVo } from '@/api/session/types';
 import { useRoute, useRouter } from 'vue-router';
-import { get_session, generate_session_title } from '@/api';
+import { get_session } from '@/api';
 import SvgIcon from '@/components/SvgIcon/index.vue';
 import Collapse from '@/pages/chat/layouts/Collapse.vue';
 import { useDesignStore } from '@/stores';
@@ -16,7 +16,10 @@ const router = useRouter();
 const designStore = useDesignStore();
 const sessionStore = useSessionStore();
 
-const sessionId = computed(() => route.params?.id);
+const sessionId = computed(() => {
+  const id = route.query.sessionId;
+  return Array.isArray(id) ? id[0] : id;
+});
 const conversationsList = computed(() => sessionStore.sessionList);
 const loadMoreLoading = computed(() => sessionStore.isLoadingMore);
 const active = ref<string | undefined>();
@@ -41,46 +44,6 @@ watch(
   },
 );
 
-// 监听是否需要生成标题
-watch(
-  () => sessionStore.shouldGenerateTitle,
-  async (newValue) => {
-    if (newValue) {
-      try {
-        // 获取当前sessionId
-        const sessionId = route.params?.id;
-        // 检查sessionId是否有效
-        if (sessionId && sessionId !== 'not_login') {
-          // 调用生成标题的接口
-          const res = await generate_session_title(`${sessionId}`);
-          // 获取标题字符串
-          const title = res.data;
-          // 找到对应会话并更新标题
-          if (title && typeof title === 'string') {
-            // 更新会话列表中的标题
-            const sessionIndex = sessionStore.sessionList.findIndex(item => item.conv_id === `${sessionId}`);
-            if (sessionIndex !== -1) {
-              sessionStore.sessionList[sessionIndex].title = title;
-            }
-            // 更新当前会话的标题
-            if (sessionStore.currentSession && sessionStore.currentSession.conv_id === `${sessionId}`) {
-              sessionStore.setCurrentSession({
-                ...sessionStore.currentSession,
-                title,
-              });
-            }
-          }
-        }
-      } catch (error) {
-        console.error('生成会话标题失败:', error);
-      } finally {
-        // 重置生成标题状态
-        sessionStore.resetGenerateTitle();
-      }
-    }
-  },
-);
-
 // 创建会话
 function handleCreatChat() {
   // 创建会话, 跳转到默认聊天
@@ -91,9 +54,9 @@ function handleCreatChat() {
 function handleChange(item: ConversationItem<ChatSessionVo>) {
   sessionStore.setCurrentSession(item);
   router.replace({
-    name: 'chatWithId',
-    params: {
-      id: item.conv_id,
+    name: 'chat',
+    query: {
+      sessionId: item.conv_id,
     },
   });
 }

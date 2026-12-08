@@ -60,7 +60,7 @@ export interface GetSessionListParams {
   /**
    * 用户id
    */
-  user_id: number;
+  user_id?: number;
 }
 
 /**

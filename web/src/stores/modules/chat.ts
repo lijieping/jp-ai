@@ -1,27 +1,14 @@
 import type { ChatMessageVo } from '@/api/chat/types';
 import { defineStore } from 'pinia';
 import { getChatList } from '@/api';
-import { useUserStore } from './user';
 import defaultAvatar from '@/assets/images/default-avatar.png'
 import agentAvatar from '@/assets/images/agent-avatar.png'
 
 export const useChatStore = defineStore('chat', () => {
-  const userStore = useUserStore();
-
   // 用户头像
-  const avatar = computed(() => {
-    const userInfo = userStore.userInfo;
-    return userInfo?.avatar || defaultAvatar;
-  });
+  const avatar = computed(() => defaultAvatar);
   // ai头像
   const aiAvatar = computed(() => agentAvatar);
-
-  // 是否开启深度思考
-  const isDeepThinking = ref<boolean>(false);
-
-  const setDeepThinking = (value: boolean) => {
-    isDeepThinking.value = value;
-  };
 
   // 会议ID对应-聊天记录 map对象
   const chatMap = ref<Record<string, ChatMessageVo[]>>({});
@@ -54,10 +41,7 @@ export const useChatStore = defineStore('chat', () => {
   // 获取当前会话的聊天记录
   const requestChatList = async (sessionId: string) => {
     try {
-      const res = await getChatList({
-        sessionId,
-        userId: userStore.userInfo?.userId as number,
-      });
+      const res = await getChatList({ sessionId });
       if (res.data) {
         setChatMap(sessionId, res.data);
       }
@@ -97,7 +81,5 @@ export const useChatStore = defineStore('chat', () => {
   return {
     chatMap,
     requestChatList,
-    isDeepThinking,
-    setDeepThinking,
   };
 });

@@ -2,8 +2,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
-import Header from '@/layouts/components/Header/index.vue';
-import Changelog from '@/layouts/components/Changelog/index.vue';
 import Main from '@/layouts/components/Main/index.vue';
 import { defineAsyncComponent } from 'vue'
 import { useDesignStore } from '@/stores';
@@ -44,21 +42,13 @@ const sidebarComponent = computed(() => {
       <component :is="sidebarComponent" />
     </el-aside>
     <el-container>
-    <el-header class="layout-header">
-      <Header />
-    </el-header>
-    <el-main>
-      <Main />
-      <Changelog />
-    </el-main>
+      <el-main>
+        <Main />
+      </el-main>
     </el-container>
   </el-container>
 
   <el-container v-else class="layout-container">
-    <!-- header + content布局 -->
-    <el-header class="layout-header">
-      <Header />
-    </el-header>
     <el-container>
       <el-main>
         <Main />
@@ -73,10 +63,6 @@ const sidebarComponent = computed(() => {
   width: 100%;
   height: 100vh;
   overflow: hidden;
-
-  .layout-header {
-    padding: 0;
-  }
 
   .layout-main {
     height: 100%;

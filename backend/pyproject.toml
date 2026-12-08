@@ -1,45 +1,28 @@
 [project]
 name = "jp-ai"
 version = "0.0.1"
-description = "ai智能体项目"
+description = "用于学习 Agent 的纯对话 API"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "bcrypt==5.0.0", # 加密工具
-    "beautifulsoup4==4.14.3", # HTML/XML标签解析
-    "dashscope==1.25.1", # 百炼sdk
-    "docx2txt==0.9",
-    "faiss-cpu==1.13.0", # 向量数据库
+    "asyncmy>=0.2.18",
+    "dashscope==1.25.1",                          # ChatTongyi 依赖的百炼 SDK
     "fastapi==0.121.3",
-    "fastembed==0.7.3", #内置embedding模型
-    "langchain==1.0.8",
-    "langchain-chroma==1.0.0", # chroma sdk
-    "langchain-community==0.4.1",
-    "langchain-excel-loader>=0.1.1", # langchain包装openpyxl
-    "langchain-mcp-adapters==0.1.13",
+    "langchain>=1.0.8,<2",
+    "langchain-community>=0.4.1,<0.5",            # ChatTongyi
+    "langgraph-checkpoint-mysql[asyncmy,pymysql]>=2.0.17,<3",
     "langgraph-checkpoint-redis==0.2.1",
-    "langgraph-checkpoint-mysql[pymysql]>=2.0.17",
-    "openpyxl==3.1.5", # excel识别
-    "pandas==2.3.3", # 表格处理
-    "pdf2image==1.17.0", # pdf转img
-    "pyjwt==2.10.1", # 接口鉴权
-    "pymysql==1.1.2", # mysql
-    "pypdf==6.3.0",
-    "python-pptx==1.0.2", # ppt识别
-    "sqlalchemy==2.0.44",
-    "uvicorn[standard]==0.38.0",
+    "pydantic-settings>=2.0,<3",
+    "pymysql==1.1.2",
     "python-ulid==3.1.0",
-    "grandalf>=0.8",
-    "langchain-openai>=1.0.3",
+    "redis==6.4.0",
+    "sqlalchemy==2.0.44",
+    "sse-starlette==3.0.3",
+    "uvicorn[standard]==0.38.0",
 ]
 
-[project.optional-dependencies]
-eval = [
-    "datasets==4.4.1",
-    "pytest==9.0.2",
-    "pytest-mock==3.15.1",
-    "ragas==0.4.1",
-    "langchain-ollama==1.0.0",
-    "levenshtein==0.27.3"
+[dependency-groups]
+dev = [
+    "ruff>=0.9,<1",
 ]
 
 [tool.uv]
@@ -49,3 +32,16 @@ index-strategy = "unsafe-best-match"
 name = "tsinghua"
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 priority = "default"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# pydantic 泛型模型沿用 Generic[T] 写法，PEP 695 会在字段名与内置类型同名时报错
+ignore = ["UP046"]
+
+[tool.ruff.lint.per-file-ignores]
+# Page.list 字段遮蔽内置 list，typing.List 无法替换
+"app/schemas.py" = ["UP006", "UP035"]

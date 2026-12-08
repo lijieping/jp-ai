@@ -1,16 +1,12 @@
 <script setup lang="ts">
-import { useRoute } from 'vue-router';
-import ChatDefaul from '@/pages/chat/layouts/chatDefaul/index.vue';
-import ChatWithId from '@/pages/chat/layouts/chatWithId/index.vue';
+import Chat from '@/pages/chat/layouts/chat/index.vue';
 import { useDesignStore } from '@/stores/modules/design';
 import { computed } from 'vue';
 import { onKeyStroke } from '@vueuse/core';
 import { useSessionStore } from '@/stores/modules/session';
 import TitleEditing from '@/pages/chat/layouts/TitleEditing.vue';
 
-const route = useRoute();
 const designStore = useDesignStore();
-const sessionId = computed(() => route.params?.id);
 const isCollapse = computed(() => designStore.isCollapse);
 const sessionStore = useSessionStore();
 
@@ -32,10 +28,7 @@ onKeyStroke(event => event.ctrlKey && event.key.toLowerCase() === 'k', handleCtr
 
     <TitleEditing />
     <div class="chat-content" :class="{ 'sidebar-collapsed': isCollapse }">
-      <!-- 默认聊天页面 -->
-      <ChatDefaul v-if="!sessionId" />
-      <!-- 带id的聊天页面 -->
-      <ChatWithId v-else />
+      <Chat />
       
     </div>
     <template>

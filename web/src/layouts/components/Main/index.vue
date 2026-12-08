@@ -1,21 +1,12 @@
 <!-- Main -->
 <script setup lang="ts">
-import { useRoute } from 'vue-router';
 import { useDesignStore } from '@/stores';
 import { useKeepAliveStore } from '@/stores/modules/keepAlive';
 
 const designStore = useDesignStore();
 const keepAliveStore = useKeepAliveStore();
-const useroute = useRoute();
 
-const transitionName = computed(() => {
-  if (useroute.meta.isDefaultChat) {
-    return 'slide';
-  }
-  else {
-    return designStore.pageAnimateType;
-  }
-});
+const transitionName = computed(() => designStore.pageAnimateType);
 
 // 刷新当前路由页面缓存方法
 const isRouterShow = ref(true);
@@ -24,14 +15,11 @@ provide('refresh', refreshMainPage);
 </script>
 
 <template>
-  <el-main
-    class="layout-main"
-    :class="{ 'layout-main-overfow-hidden': useroute.meta.isDefaultChat }"
-  >
+  <el-main class="layout-main">
     <router-view v-slot="{ Component, route }">
       <transition :name="transitionName" mode="out-in" appear>
         <keep-alive :max="10" :include="keepAliveStore.keepAliveName">
-          <component :is="Component" v-if="isRouterShow" :key="route.fullPath" />
+          <component :is="Component" v-if="isRouterShow" :key="route.path" />
         </keep-alive>
       </transition>
     </router-view>
@@ -39,34 +27,9 @@ provide('refresh', refreshMainPage);
 </template>
 
 <style scoped lang="scss">
-.layout-main-overfow-hidden {
-  overflow: hidden;
-}
 .layout-main {
   overflow: hidden;
   height: 100%;
-}
-
-/* 默认聊天页面：上下滑动动画 */
-.slide-enter-from {
-  margin-top: 200px;
-  opacity: 0;
-}
-.slide-enter-active,
-.slide-leave-active {
-  transition: all 0.3s; /* 缓出动画 */
-}
-.slide-enter-to {
-  margin-top: 0;
-  opacity: 1;
-}
-.slide-leave-from {
-  margin-top: 0;
-  opacity: 1;
-}
-.slide-leave-to {
-  margin-top: 200px;
-  opacity: 0;
 }
 
 /* 带id聊天页面：中间缩放动画 */

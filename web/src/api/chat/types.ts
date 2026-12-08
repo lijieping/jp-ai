@@ -1,23 +1,23 @@
 /**
- * ChatRequest，描述：对话请求对象
+ * TaskCreateDTO，描述：提交一次执行任务
  */
-export interface SendDTO {
+export interface TaskCreateDTO {
   /**
-   * 会话内容
+   * 任务 ID（前端生成，作为幂等键）
    */
-  content?: string;
+  task_id: string;
   /**
-   * 角色
+   * 上下文 ID（= 会话 ID）
    */
-  role?: 'user' | 'assistant';
+  thread_id: string;
   /**
-   * 对话ID
+   * 用户输入内容
    */
-  conv_id?: string;
+  content: string;
   /**
-   * 会话id
+   * 模型名
    */
-  sessionId?: string;
+  model: string;
 }
 
 /**
