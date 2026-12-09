@@ -5,10 +5,9 @@ description = "用于学习 Agent 的纯对话 API"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "asyncmy>=0.2.18",
-    "dashscope==1.25.1",                          # ChatTongyi 依赖的百炼 SDK
     "fastapi==0.121.3",
     "langchain>=1.0.8,<2",
-    "langchain-community>=0.4.1,<0.5",            # ChatTongyi
+    "langchain-openai>=1.0.0,<2",
     "langgraph-checkpoint-mysql[asyncmy,pymysql]>=2.0.17,<3",
     "langgraph-checkpoint-redis==0.2.1",
     "pydantic-settings>=2.0,<3",
@@ -44,4 +43,4 @@ ignore = ["UP046"]
 
 [tool.ruff.lint.per-file-ignores]
 # Page.list 字段遮蔽内置 list，typing.List 无法替换
-"app/schemas.py" = ["UP006", "UP035"]
+"app/router.py" = ["UP006", "UP035"]

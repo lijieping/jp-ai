@@ -1,6 +1,5 @@
 """对话域的数据模型与数据库访问（会话 / 消息 / Agent 任务）。"""
 
-from datetime import datetime
 from typing import Any
 
 import ulid
@@ -16,11 +15,35 @@ from sqlalchemy import (
     Text,
     func,
     select,
+    text,
     update,
 )
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import declarative_base
 
-from app.infra import Base, get_async_session
+from app import redis as redis_ops
+from app.infra import get_settings
+
+Base = declarative_base()
+
+_async_engine = None
+_async_session_factory: async_sessionmaker[AsyncSession] | None = None
+
+
+def init_db() -> None:
+    global _async_engine, _async_session_factory
+    if _async_engine is not None:
+        return
+    async_engine = create_async_engine(get_settings().MYSQL_ASYNC_URL, pool_recycle=300)
+    _async_session_factory = async_sessionmaker(bind=async_engine, autoflush=True, expire_on_commit=False)
+    _async_engine = async_engine
+
+
+def get_async_session() -> AsyncSession:
+    if _async_session_factory is None:
+        init_db()
+    return _async_session_factory()
 
 
 class Conversation(Base):
@@ -91,7 +114,7 @@ async def conv_get_by_id(conv_id: str):
 
 class AgentTask(Base):
     __tablename__ = "agent_task"
-    task_id = Column(String(26), primary_key=True)
+    task_id = Column(String(64), primary_key=True)
     thread_id = Column(String(26), nullable=False)
     status = Column(String(16), nullable=False, default="pending")
     attempt = Column(Integer, nullable=False, default=0)
@@ -114,7 +137,7 @@ class AgentTask(Base):
 class AgentTaskStep(Base):
     __tablename__ = "agent_task_step"
     id = Column(String(26), primary_key=True)
-    task_id = Column(String(26), nullable=False)
+    task_id = Column(String(64), nullable=False)
     thread_id = Column(String(26), nullable=False)
     attempt = Column(Integer, nullable=False)
     seq = Column(Integer, nullable=False)
@@ -130,7 +153,7 @@ class AgentTaskStep(Base):
 
 
 async def task_create(task_id: str, thread_id: str, dedupe_key: str, user_content: str, model: str) -> str:
-    """创建任务；task_id 由前端 message_id 提供，重复提交返回原 task_id。"""
+    """创建任务；task_id 由前端提供，重复提交返回原 task_id。"""
     async with get_async_session() as db:
         existing = await db.scalar(select(AgentTask).where(AgentTask.task_id == task_id))
         if existing:
@@ -142,6 +165,50 @@ async def task_create(task_id: str, thread_id: str, dedupe_key: str, user_conten
                 dedupe_key=dedupe_key,
                 user_content=user_content,
                 model=model,
+            )
+        )
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            existing = await db.scalar(select(AgentTask).where(AgentTask.task_id == task_id))
+            if existing:
+                return existing.task_id
+            raise
+        return task_id
+
+
+async def task_create_with_user_step(
+    task_id: str,
+    thread_id: str,
+    dedupe_key: str,
+    user_content: str,
+    model: str,
+    seq: int,
+) -> str:
+    """同一事务内创建任务及其 user step；seq 由上层分配后传入，重复提交返回原 task_id。"""
+    async with get_async_session() as db:
+        existing = await db.scalar(select(AgentTask).where(AgentTask.task_id == task_id))
+        if existing:
+            return existing.task_id
+        db.add(
+            AgentTask(
+                task_id=task_id,
+                thread_id=thread_id,
+                dedupe_key=dedupe_key,
+                user_content=user_content,
+                model=model,
+            )
+        )
+        db.add(
+            AgentTaskStep(
+                id=str(ulid.ULID()),
+                task_id=task_id,
+                thread_id=thread_id,
+                attempt=0,
+                seq=seq,
+                kind="user",
+                payload={"type": "user", "content": user_content},
             )
         )
         try:
@@ -188,31 +255,44 @@ async def task_count_by_thread(thread_id: str) -> int:
 
 
 async def task_claim_pending(limit: int) -> list[AgentTask]:
-    """原子领取一批 pending 任务并置为 running，靠 SKIP LOCKED 避免并发下重复领取。"""
-    async with get_async_session() as db:
-        stmt = (
-            select(AgentTask)
-            .where(AgentTask.status == "pending")
-            .order_by(AgentTask.created_at)
-            .limit(limit)
-            .with_for_update(skip_locked=True)
-        )
-        tasks = list((await db.execute(stmt)).scalars().all())
-        now = datetime.now()
-        for task in tasks:
-            task.status = "running"
-            task.started_at = now
-        await db.commit()
-        # 返回的是 detached 对象，字段在 commit 前已加载，避免 expire 后无法读取
-        return tasks
+    """领取 pending 任务：全局 Redis 锁串行化决策，同 thread 已有 running 时跳过。"""
+    token = str(ulid.ULID())
+    if not await redis_ops.acquire_claim_lock(token):
+        return []
+    try:
+        async with get_async_session() as db:
+            stmt = (
+                select(AgentTask)
+                .where(AgentTask.status == "pending")
+                .order_by(AgentTask.created_at)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+            candidates = list((await db.execute(stmt)).scalars().all())
+            claimed = []
+            for task in candidates:
+                active = await db.scalar(
+                    select(func.count(AgentTask.task_id)).where(
+                        AgentTask.thread_id == task.thread_id,
+                        AgentTask.status == "running",
+                    )
+                )
+                if active:
+                    continue
+                task.status, task.started_at = "running", func.now()
+                claimed.append(task)
+            await db.commit()
+            return claimed
+    finally:
+        await redis_ops.release_claim_lock(token)
 
 
-async def task_list_stalled(threshold: datetime) -> list[AgentTask]:
-    """列出 running 且 updated_at 早于阈值的任务（reaper 判定卡死）。"""
+async def task_list_stalled(stall_seconds: int) -> list[AgentTask]:
+    """列出 running 且 updated_at 早于阈值的任务；用数据库时间判断，避免进程与 DB 时区不一致。"""
     async with get_async_session() as db:
         stmt = select(AgentTask).where(
             AgentTask.status == "running",
-            AgentTask.updated_at < threshold,
+            AgentTask.updated_at < func.now() - text(f"INTERVAL {int(stall_seconds)} SECOND"),
         )
         return list((await db.execute(stmt)).scalars().all())
 

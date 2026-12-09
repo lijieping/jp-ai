@@ -151,6 +151,40 @@ export interface GetChatListParams {
 /**
  * ChatMessageVo，聊天消息视图对象 chat_message
  */
+export interface TaskStepVo {
+  id: string;
+  task_id: string;
+  seq: number;
+  kind: string;
+  payload: {
+    type?: string;
+    node?: string;
+    content?: string;
+    msg_id?: string;
+  };
+  tokens?: Record<string, any> | null;
+  error?: string | null;
+  created_at: string;
+}
+
+export interface TaskVo {
+  task_id: string;
+  thread_id: string;
+  status: string;
+  attempt: number;
+  user_content: string;
+  model: string;
+  created_at: string;
+  steps: TaskStepVo[];
+}
+
+export interface PageVo<T> {
+  total: number;
+  cur_page: number;
+  page_size: number;
+  list: T[];
+}
+
 export interface ChatMessageVo {
   /**
    * 消息内容

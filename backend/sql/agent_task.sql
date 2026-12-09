@@ -3,7 +3,7 @@
 --   docker exec -i mysql mysql -uroot -ppassword123 ai_agent < backend/sql/agent_task.sql
 
 CREATE TABLE IF NOT EXISTS agent_task (
-    task_id       VARCHAR(26)  NOT NULL COMMENT '任务 ID（ULID）',
+    task_id       VARCHAR(64)  NOT NULL COMMENT '任务 ID（ULID/UUID）',
     thread_id     VARCHAR(26)  NOT NULL COMMENT '上下文容器 ID（= conversation_id，checkpointer thread_id）',
     status        VARCHAR(16)  NOT NULL DEFAULT 'pending' COMMENT 'pending/running/succeeded/failed/cancelled',
     attempt       INT          NOT NULL DEFAULT 0 COMMENT '重试次数',
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS agent_task (
 
 CREATE TABLE IF NOT EXISTS agent_task_step (
     id         VARCHAR(26)  NOT NULL COMMENT '步骤 ID（ULID）',
-    task_id    VARCHAR(26)  NOT NULL COMMENT '所属任务 ID',
+    task_id    VARCHAR(64)  NOT NULL COMMENT '所属任务 ID',
     thread_id  VARCHAR(26)  NOT NULL COMMENT '上下文容器 ID（冗余，便于按 thread 展示）',
     attempt    INT          NOT NULL COMMENT '产生该步骤的尝试',
     seq        INT          NOT NULL COMMENT '尝试内序号，单调递增',

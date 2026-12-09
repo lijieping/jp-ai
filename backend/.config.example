@@ -1,0 +1,12 @@
+{
+  "AGENT_MODEL": "qwen-max",
+  "AGENT_MSG_SUMMARY_MAX_BEFORE": 4000,
+  "AGENT_MSG_SUMMARY_TO_KEEP": 15,
+  "AGENT_MSG_TRIM_TO_KEEP": 15,
+  "llms": {
+    "qwen-max": {
+      "openai_api_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "openai_api_key": "sk-placeholder"
+    }
+  }
+}

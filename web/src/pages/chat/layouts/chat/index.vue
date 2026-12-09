@@ -5,10 +5,9 @@ import type { BubbleListInstance } from 'vue-element-plus-x/types/BubbleList';
 import type { FilesCardProps } from 'vue-element-plus-x/types/FilesCard';
 import { Sender } from 'vue-element-plus-x';
 import { useRoute } from 'vue-router';
-import { create_task, generate_task_title, getModelList } from '@/api';
-import type { ChatMessageVo } from '@/api/chat/types';
+import { create_task, generate_task_title, getModelList, getTaskPage, getTaskSteps } from '@/api';
+import type { ChatMessageVo, TaskStepVo, TaskVo } from '@/api/chat/types';
 
-import { useChatStore } from '@/stores/modules/chat';
 import { useFilesStore } from '@/stores/modules/files';
 import { useSessionStore } from '@/stores/modules/session';
 import defaultAvatar from '@/assets/images/default-avatar.png'
@@ -19,19 +18,20 @@ type MessageItem = BubbleProps & {
   role: 'user' | 'assistant';
   avatar: string;
   content: string;
+  reasoningSteps: { node: string; content: string }[];
+  openReasoning: string[];
   thumbUp:boolean;
   thumbDown:boolean;
 };
 
 const route = useRoute();
-const chatStore = useChatStore();
 const filesStore = useFilesStore();
 const sessionStore = useSessionStore();
 
 // 会话 id 走 query 参数，无 id 表示新建会话
 const sessionId = computed(() => {
-  const id = route.query.sessionId;
-  return Array.isArray(id) ? id[0] : id;
+  const id = Array.isArray(route.query.sessionId) ? route.query.sessionId[0] : route.query.sessionId;
+  return id && id !== 'undefined' && id !== 'null' ? id : undefined;
 });
 // 无 id 时暂存首条消息，会话创建后由 watch 发送
 const pendingFirstMessage = ref<string | null>(null);
@@ -49,11 +49,68 @@ const bubbleListRef = ref<BubbleListInstance | null>(null);
 
 const isLoading = ref(false);
 
+let activeStream: EventSource | null = null;
+const streamSeen = new Set<number>();
+
+function closeTaskStream() {
+  if (activeStream) {
+    activeStream.close();
+    activeStream = null;
+  }
+}
+
+// 订阅任务流：后端 SSE 为 event: chunk（data=JSON{id,seq,kind,payload}）与 event: done
+function openTaskStream(taskId: string, answer: MessageItem) {
+  closeTaskStream();
+  streamSeen.clear();
+  const base = import.meta.env.VITE_API_URL ?? '';
+  const es = new EventSource(`${base}/task/${taskId}/stream?last_id=0-0`);
+  activeStream = es;
+
+  es.addEventListener('chunk', (event) => {
+    const chunk = JSON.parse((event as MessageEvent).data) as {
+      seq: number;
+      kind: string;
+      payload: { type?: string; node?: string; content?: string };
+    };
+    if (streamSeen.has(chunk.seq))
+      return;
+    streamSeen.add(chunk.seq);
+    const payload = chunk.payload ?? {};
+    if (payload.type === 'node_update') {
+      answer.reasoningSteps.push({
+        node: String(payload.node ?? ''),
+        content: String(payload.content ?? ''),
+      });
+    }
+    else {
+      answer.content += String(payload.content ?? '');
+    }
+    bubbleListRef.value?.scrollToBottom();
+  });
+
+  es.addEventListener('done', () => {
+    closeTaskStream();
+    const id = sessionId.value;
+    // 结束后用 DB 历史对账，拿到权威正文（流里是逐字 token）
+    if (id)
+      loadHistory(id);
+  });
+
+  es.onerror = () => {
+    // 连接中断即关闭，已渲染内容保留；重连可从 last_id 续，暂不做
+    closeTaskStream();
+  };
+}
+
+onBeforeUnmount(closeTaskStream);
+
 onMounted(async () => {
   // header 默认关闭，主动打开让模型选择器常显
   senderRef.value?.openHeader();
   try {
-    const models = await getModelList();
+    const res = await getModelList();
+    const models = res.data ?? [];
     modelOptions.value = models;
     if (models.length) selectedModel.value = models[0];
   }
@@ -65,6 +122,8 @@ onMounted(async () => {
 watch(
   sessionId,
   async (id) => {
+    // 切换会话时先断开上一条流
+    closeTaskStream();
     if (!id) {
       // 新建会话：清空上一会话的消息和输入
       bubbleItems.value = [];
@@ -83,21 +142,11 @@ watch(
     // 切换会话时清空输入框，避免误发到新会话
     inputValue.value = '';
 
-    // 判断的当前会话id是否有聊天记录，有缓存则直接赋值展示
-    if (chatStore.chatMap[`${id}`] && chatStore.chatMap[`${id}`].length) {
-      const vo = chatStore.chatMap[`${id}`] as MessageItem[];
-      bubbleItems.value = vo
-      // 滚动到底部
-      setTimeout(() => {
-        bubbleListRef.value?.scrollToBottom();
-      }, 350);
-      return;
-    }
-
-    // 无缓存则请求聊天记录
-    await chatStore.requestChatList(`${id}`);
-    // 请求聊天记录后，赋值回显，并滚动到底部
-    bubbleItems.value = chatStore.chatMap[`${id}`] as MessageItem[];
+    // 先查是否有执行中的 task；有则历史里该 task 的 assistant 部分交给流渲染，避免重复
+    const active = await findActiveTask(id);
+    await loadHistory(id, active?.task_id);
+    if (active)
+      startActiveStream(active);
 
     // 滚动到底部
     setTimeout(() => {
@@ -142,9 +191,15 @@ async function submitTask(content: string, threadId: string, isFirst: boolean) {
   try {
     const taskId = crypto.randomUUID();
     await create_task({ task_id: taskId, thread_id: threadId, content, model: selectedModel.value });
+    // 先挂上 assistant 占位气泡并开始订阅，再生成标题，避免标题阻塞首字
+    // 必须持有响应式代理，否则后续改 content 不会触发视图更新
+    const answer = reactive(makeBubble('', false));
+    bubbleItems.value.push(answer);
+    bubbleListRef.value?.scrollToBottom();
+    openTaskStream(taskId, answer);
     if (isFirst) {
-      const title = await generate_task_title(taskId);
-      sessionStore.updateConvTitle(threadId, title);
+      const res = await generate_task_title(taskId);
+      sessionStore.updateConvTitle(threadId, res.data);
     }
   }
   catch (err) {
@@ -155,24 +210,118 @@ async function submitTask(content: string, threadId: string, isFirst: boolean) {
   }
 }
 
-// 添加消息 - 维护聊天记录
-function addMessage(message: string, isUser: boolean) {
-  const i = bubbleItems.value.length;
-  const obj: MessageItem = {
-    key: i,
+let bubbleKey = 0;
+
+function makeBubble(message: string, isUser: boolean): MessageItem {
+  return {
+    key: bubbleKey++,
     avatar: isUser ? avatar.value : aiAvatar.value,
     avatarSize: '32px',
     role: isUser ? 'user' : 'assistant',
     placement: isUser ? 'end' : 'start',
     isMarkdown: !isUser,
-    loading: !isUser,
-    typing: !isUser,
+    // Bubble 组件在 loading=true 时只渲染 loading 动画、不渲染 content，故必须为 false
+    loading: false,
+    typing: false,
     noStyle: !isUser,
     content: message || '',
-    thumbUp:false,
-    thumbDown:false,
+    reasoningSteps: [],
+    openReasoning: [],
+    thumbUp: false,
+    thumbDown: false,
   };
-  bubbleItems.value.push(obj);
+}
+
+// 添加消息 - 维护聊天记录
+function addMessage(message: string, isUser: boolean) {
+  bubbleItems.value.push(makeBubble(message, isUser));
+}
+
+// 历史步骤 → 气泡：按 task_id 分组（一轮任务）；组内 user 起头，assistant(model) 取最后一个作正文，tool 折叠
+// streamingTaskId：该任务尚未结束，assistant 部分改由流渲染，这里只保留 user step
+function stepsToBubbles(steps: TaskStepVo[], streamingTaskId?: string): MessageItem[] {
+  const groups = new Map<string, TaskStepVo[]>();
+  for (const step of steps) {
+    if (streamingTaskId && step.task_id === streamingTaskId && step.kind !== 'user')
+      continue;
+    const key = step.task_id ?? '';
+    const list = groups.get(key) ?? [];
+    list.push(step);
+    groups.set(key, list);
+  }
+
+  const timeOf = (group: TaskStepVo[]) =>
+    Math.min(...group.map(step => new Date(step.created_at).getTime()));
+
+  const ordered = [...groups.values()].sort((a, b) => timeOf(a) - timeOf(b));
+
+  const items: MessageItem[] = [];
+  for (const group of ordered) {
+    const sorted = [...group].sort((a, b) => {
+      const byTime = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      return byTime !== 0 ? byTime : a.seq - b.seq;
+    });
+    let answer: MessageItem | null = null;
+
+    for (const step of sorted) {
+      if (step.kind === 'user') {
+        items.push(makeBubble(String(step.payload?.content ?? ''), true));
+        answer = null;
+      }
+      else if (step.kind === 'assistant' && step.payload?.node === 'model') {
+        if (!answer) {
+          answer = makeBubble('', false);
+          items.push(answer);
+        }
+        answer.content = String(step.payload?.content ?? '');
+      }
+      else if (step.kind === 'tool' || step.payload?.type === 'node_update') {
+        if (!answer) {
+          answer = makeBubble('', false);
+          items.push(answer);
+        }
+        answer.reasoningSteps.push({
+          node: String(step.payload?.node ?? ''),
+          content: String(step.payload?.content ?? ''),
+        });
+      }
+    }
+  }
+  return items;
+}
+
+async function loadHistory(threadId: string, streamingTaskId?: string) {
+  try {
+    const res = await getTaskSteps(threadId);
+    bubbleItems.value = stepsToBubbles(res.data ?? [], streamingTaskId);
+  }
+  catch (err) {
+    handleError(err);
+  }
+}
+
+// 查询该会话最新一页里是否有 running/pending 的任务
+async function findActiveTask(threadId: string): Promise<TaskVo | null> {
+  try {
+    const res = await getTaskPage(threadId);
+    const list: TaskVo[] = res.data?.list ?? [];
+    return list.find(task => task.status === 'running' || task.status === 'pending') ?? null;
+  }
+  catch (err) {
+    handleError(err);
+    return null;
+  }
+}
+
+// 执行中的任务：确保 user 气泡已展示，再复用 openTaskStream 渲染后续流
+function startActiveStream(task: TaskVo) {
+  const hasUser = bubbleItems.value.some(item => item.role === 'user' && item.content === task.user_content);
+  if (!hasUser && task.user_content)
+    bubbleItems.value.push(makeBubble(task.user_content, true));
+  const answer = reactive(makeBubble('', false));
+  bubbleItems.value.push(answer);
+  openTaskStream(task.task_id, answer);
+  bubbleListRef.value?.scrollToBottom();
 }
 
 // 展开收起 事件展示（暂时注释，如需使用可取消注释）
@@ -223,14 +372,23 @@ const thumbDownAnswer = (item:ChatMessageVo) => {
           <template  v-if="item.role=='assistant'"><span>小光</span></template>
         </template> -->
         <template #content="{ item }">
-          <!-- chat 内容走 markdown -->
+          <!-- 推理节点：灰色、带 node 标题、可折叠 -->
+          <el-collapse v-if="item.role === 'assistant' && item.reasoningSteps?.length" v-model="item.openReasoning" class="reasoning-collapse">
+            <el-collapse-item v-for="(step, idx) in item.reasoningSteps" :key="idx" :name="String(idx)">
+              <template #title>
+                <span class="reasoning-title">{{ step.node }}</span>
+              </template>
+              <div class="thinking">{{ step.content }}</div>
+            </el-collapse-item>
+          </el-collapse>
+          <!-- 正文走 markdown -->
           <XMarkdown v-if="item.content && item.role === 'assistant'" :markdown="item.content" class="markdown-body" :themes="{ light: 'github-light', dark: 'github-dark' }" default-theme-mode="dark" />
           <!-- user 内容 纯文本 -->
           <div v-if="item.content && item.role === 'user'" class="user-content">
             {{ item.content }}
           </div>
           <!-- 空内容占位符，防止ElOnlyChild错误 -->
-          <div v-else class="empty-content"></div>
+          <div v-if="!item.content && !item.reasoningSteps?.length" class="empty-content"></div>
         </template>
         <template #footer="{ item }">
         <div class="footer-container">
@@ -340,6 +498,13 @@ const thumbDownAnswer = (item:ChatMessageVo) => {
   .el-typewriter {
     overflow: hidden;
     border-radius: 12px;
+  }
+  .reasoning-collapse {
+    margin-bottom: 8px;
+  }
+  .reasoning-title {
+    font-size: 12px;
+    color: #9e9e9e;
   }
   .user-content {
     // 换行

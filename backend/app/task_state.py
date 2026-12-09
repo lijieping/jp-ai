@@ -9,22 +9,18 @@
     await transition(task_id, TaskEvent.FINISH, TransitionContext(result={"content": "done"}))
 """
 
-import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement
+from sqlalchemy import ColumnElement, func, text
 
-from app.infra import get_async_redis_client
+from app import redis as redis_ops
 from app.repository import AgentTask, task_get_by_id, task_step_add, task_update_status
 
 MAX_ATTEMPTS = 3  # 最大重试次数，超过则转 failed
 STALL_SECONDS = 300  # 无进展判定阈值，需大于最长执行步时长
-STREAM_MAX_LEN = 10000  # 每任务 Stream 有界，满时丢最旧
-STREAM_TTL = 300  # 终态后 Stream 保留时长，供断线重连读取 DONE 标记
 
 
 class TaskStatus(StrEnum):
@@ -58,6 +54,7 @@ class TransitionContext:
     """随事件携带的数据，按事件类型取用不同字段。"""
 
     chunk: dict[str, Any] | None = None
+    chunks: list[dict[str, Any]] | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
     reason: str | None = None
@@ -90,18 +87,18 @@ class TransitionRule:
 
 
 def _finish_fields(ctx: TransitionContext) -> dict[str, Any]:
-    """完成：写结果摘要与终态时间。"""
-    return {"result": ctx.result, "finished_at": datetime.now()}
+    """完成：写结果摘要与终态时间（统一用数据库 UTC 时间）。"""
+    return {"result": ctx.result, "finished_at": func.now()}
 
 
 def _error_fields(ctx: TransitionContext) -> dict[str, Any]:
-    """失败：写错误信息与终态时间。"""
-    return {"error": ctx.error, "finished_at": datetime.now()}
+    """失败：写错误信息与终态时间（统一用数据库 UTC 时间）。"""
+    return {"error": ctx.error, "finished_at": func.now()}
 
 
 def _cancel_fields(ctx: TransitionContext) -> dict[str, Any]:
-    """取消：写取消原因与终态时间。"""
-    return {"cancel_reason": ctx.reason, "finished_at": datetime.now()}
+    """取消：写取消原因与终态时间（统一用数据库 UTC 时间）。"""
+    return {"cancel_reason": ctx.reason, "finished_at": func.now()}
 
 
 def _inc_attempt(_ctx: TransitionContext) -> dict[str, Any]:
@@ -110,8 +107,8 @@ def _inc_attempt(_ctx: TransitionContext) -> dict[str, Any]:
 
 
 def _stalled(_ctx: TransitionContext) -> ColumnElement[bool]:
-    """超时守卫：updated_at 超过无进展阈值才允许重投。"""
-    return AgentTask.updated_at < datetime.now() - timedelta(seconds=STALL_SECONDS)
+    """超时守卫：updated_at 超过无进展阈值才允许重投（用 DB 时间，避免时区/时钟不一致）。"""
+    return AgentTask.updated_at < func.now() - text(f"INTERVAL {int(STALL_SECONDS)} SECOND")
 
 
 def _has_retries(_ctx: TransitionContext) -> ColumnElement[bool]:
@@ -120,62 +117,42 @@ def _has_retries(_ctx: TransitionContext) -> ColumnElement[bool]:
 
 
 async def _write_chunk(task_id: str, ctx: TransitionContext) -> None:
-    """STEP 副作用：chunk 追加到该任务的 Redis Stream，seq 由计数器分配。"""
-    client = get_async_redis_client()
-    seq = await client.incr(f"task:seq:{task_id}") - 1
+    """STEP 副作用：分配 seq 并回写 chunk，再追加到该任务的 Stream 供 SSE 消费。"""
+    seq = await redis_ops.next_seq(task_id)
     chunk = ctx.chunk or {}
-    kind = "tool" if chunk.get("type") == "node_update" else "assistant"
-    await client.xadd(
-        f"task:steps:{task_id}",
-        {"seq": seq, "kind": kind, "payload": json.dumps(chunk, ensure_ascii=False)},
-        maxlen=STREAM_MAX_LEN,
-        approximate=True,
-    )
+    chunk["seq"] = seq
+    chunk["kind"] = "tool" if chunk.get("type") == "node_update" else "assistant"
+    await redis_ops.append_chunk(task_id, seq, chunk)
 
 
-async def _flush_entries(task_id: str) -> None:
-    """把 Stream 里的步骤批量落库；跳过 DONE 标记（它只给 SSE 消费）。"""
-    client = get_async_redis_client()
-    key = f"task:steps:{task_id}"
-    entries = await client.xrange(key)
-    if entries:
-        task = await task_get_by_id(task_id)
-        for _entry_id, fields in entries:
-            if fields.get("kind") == "done":
-                continue
-            await task_step_add(
-                task_id=task_id,
-                thread_id=task.thread_id,
-                attempt=task.attempt,
-                seq=int(fields["seq"]),
-                kind=fields["kind"],
-                payload=json.loads(fields["payload"]),
-            )
-
-
-async def _flush_steps(task_id: str, ctx: TransitionContext) -> None:
-    """step 结束副作用：批量落库并删 key，保留 seq 计数器（跨 step 递增）。"""
-    await _flush_entries(task_id)
-    await get_async_redis_client().delete(f"task:steps:{task_id}")
+async def _persist_chunks(task_id: str, ctx: TransitionContext) -> None:
+    """落库副作用：从 context 的 chunk 入库；攒批数据无 seq/kind 时在此补齐。"""
+    if not ctx.chunks:
+        return
+    task = await task_get_by_id(task_id)
+    if task is None:
+        return
+    for chunk in ctx.chunks:
+        if "seq" not in chunk:
+            chunk["seq"] = await redis_ops.next_seq(task_id)
+        chunk.setdefault("kind", "tool" if chunk.get("type") == "node_update" else "assistant")
+        await task_step_add(
+            task_id=task_id,
+            thread_id=task.thread_id,
+            attempt=task.attempt,
+            seq=chunk["seq"],
+            kind=chunk["kind"],
+            payload=chunk,
+        )
 
 
 async def _finalize_cache(task_id: str, ctx: TransitionContext) -> None:
-    """终态副作用：先写 DONE 标记供 SSE 收尾，再落库，给 key 设 TTL 供重连，最后删 seq 计数器。"""
-    client = get_async_redis_client()
-    key = f"task:steps:{task_id}"
-    seq = await client.incr(f"task:seq:{task_id}") - 1
-    await client.xadd(
-        key,
-        {"seq": seq, "kind": "done", "payload": "{}"},
-        maxlen=STREAM_MAX_LEN,
-        approximate=True,
-    )
-    await _flush_entries(task_id)
-    await client.expire(key, STREAM_TTL)
-    await client.delete(f"task:seq:{task_id}")
+    """终态副作用：写 DONE 标记供 SSE 收尾，设 TTL 留重连窗口，删 seq 计数器。"""
+    await redis_ops.append_done(task_id)
 
 
-_STEP_END = TransitionRule(TaskStatus.RUNNING, persist=False, side_effect=_flush_steps)
+_STEP = TransitionRule(TaskStatus.RUNNING, persist=False, side_effect=_write_chunk)
+_STEP_END = TransitionRule(TaskStatus.RUNNING, persist=False, side_effect=_persist_chunks)
 _FINISH = TransitionRule(TaskStatus.SUCCEEDED, fields=_finish_fields, side_effect=_finalize_cache)
 _ERROR = TransitionRule(TaskStatus.FAILED, fields=_error_fields, side_effect=_finalize_cache)
 _TIMEOUT = TransitionRule(TaskStatus.PENDING, fields=_inc_attempt, guard=_stalled, side_effect=_finalize_cache)
@@ -184,7 +161,7 @@ _RETRY = TransitionRule(TaskStatus.PENDING, fields=_inc_attempt, guard=_has_retr
 
 # 转移表：键为 (当前状态, 事件)，值为对应规则；未列出的组合一律非法。
 TRANSITIONS: dict[tuple[TaskStatus, TaskEvent], TransitionRule] = {
-    (TaskStatus.RUNNING, TaskEvent.STEP): TransitionRule(TaskStatus.RUNNING, persist=False, side_effect=_write_chunk),
+    (TaskStatus.RUNNING, TaskEvent.STEP): _STEP,
     (TaskStatus.RUNNING, TaskEvent.STEP_END): _STEP_END,
     (TaskStatus.RUNNING, TaskEvent.FINISH): _FINISH,
     (TaskStatus.RUNNING, TaskEvent.ERROR): _ERROR,

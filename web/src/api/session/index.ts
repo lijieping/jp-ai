@@ -7,22 +7,22 @@ import type {
 import { del, get, post, put } from '@/utils/request';
 
 export function get_session_list(params: GetSessionListParams) {
-  return get<ChatSessionVo[]>('/conversation/page', params).json();
+  return get<ChatSessionVo[]>('/conv/page', params).json();
 }
 
 export function create_session(data: CreateSessionDTO) {
-  return post('/conversation', data).json();
+  return post('/conv', data).json();
 }
 
 export function update_session(data: ChatSessionVo) {
-  return put('/conversation/' + data.conv_id, data).json();
+  return put('/conv/' + data.conv_id, data).json();
 }
 
 export function get_session(id: string) {
-  return get<ChatSessionVo>(`/conversation/${id}`).json();
+  return get<ChatSessionVo>(`/conv/${id}`).json();
 }
 
 export function delete_session(ids: string[]) {
-  return del(`/conversation/${ids}`).json();
+  return del(`/conv/${ids}`).json();
 }
 

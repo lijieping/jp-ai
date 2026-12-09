@@ -102,9 +102,12 @@ export const useSessionStore = defineStore('session', () => {
   const createSessionList = async (data: Omit<CreateSessionDTO, 'id'>) => {
     try {
       const res = await create_session(data);
+      const convId = typeof res.data === 'string' ? res.data : '';
+      if (!convId)
+        throw new Error('创建会话失败：未返回会话 ID');
       // 创建会话后立刻查询列表会话
       // 1. 先找到被修改会话在 sessionList 中的索引（假设 sessionList 是按服务端排序的完整列表）
-      const targetIndex = sessionList.value.findIndex(session => session.conv_id === `${res.data}`);
+      const targetIndex = sessionList.value.findIndex(session => session.conv_id === convId);
       // 2. 计算该会话所在的页码（页大小固定为 pageSize.value）
       const targetPage
         = targetIndex >= 0
@@ -113,13 +116,13 @@ export const useSessionStore = defineStore('session', () => {
       // 3. 刷新目标页数据
       await requestSessionList(targetPage, true);
       // 并将当前勾选信息设置为新增的会话信息
-      const newSessionRes = await get_session(`${res.data}`);
+      const newSessionRes = await get_session(convId);
       setCurrentSession(newSessionRes.data);
 
       // 跳转聊天页，会话 id 走 query 参数
       await router.replace({
         name: 'chat',
-        query: { sessionId: `${res.data}` },
+        query: { sessionId: convId },
       });
     }
     catch (error) {

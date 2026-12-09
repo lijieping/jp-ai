@@ -58,7 +58,7 @@ RAG / 知识库、用户管理、鉴权等功能都已刻意移除，不要重�
 
 - `backend/app/` 为扁平结构，按职责分文件：
   - `agent.py`（Agent 组装与中间件）、`checkpoint.py`（记忆持久化）
-  - `router.py`（对话 API）、`repository.py`（ORM 模型 + 数据访问）、`schemas.py`（API 出入参 + 统一响应/分页）
+  - `router.py`（对话 API + 出入参模型 + 统一响应/分页）、`repository.py`（ORM 模型 + 数据访问）
   - `infra.py`（配置、日志、MySQL / Redis）
   - `main.py`：FastAPI 入口与 lifespan
 - `backend/sql/`：对话域建表语句（`conversation.sql`）
@@ -77,7 +77,13 @@ uv run ruff format --check app
 docker exec -i mysql mysql -uroot -ppassword123 ai_agent < sql/conversation.sql
 ```
 
-## 环境
+## 配置
 
-必填：`MYSQL_URL`、`DASHSCOPE_API_KEY`；可选：`AGENT_MODEL`、`AGENT_SMALL_MODEL`、
-`AGENT_MEM_MODE`（`memory` / `redis`）、`REDIS_URL`。详见 `backend/.env.example`。
+配置分两层：
+
+- **系统配置（`Settings`）**：`MYSQL_ASYNC_URL` / `REDIS_URL` / `LOG_LEVEL`，
+  由启动命令 `--env-file .env` 注入，模板见 `backend/.env.example`
+- **业务配置（`Config`）**：`AGENT_MODEL` / `AGENT_MSG_*` / `llms`（模型接入字典，key 为模型名，value 含 openai_api_url / openai_api_key），
+  由 `Config` 从 `backend/.config`（JSON）自动读取，模板见 `backend/.config.example`；环境变量可覆盖文件值
+
+两者均通过 `lru_cache` 的 getter 获取，改动需重启生效。

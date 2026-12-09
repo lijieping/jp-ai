@@ -17,8 +17,8 @@ const designStore = useDesignStore();
 const sessionStore = useSessionStore();
 
 const sessionId = computed(() => {
-  const id = route.query.sessionId;
-  return Array.isArray(id) ? id[0] : id;
+  const id = Array.isArray(route.query.sessionId) ? route.query.sessionId[0] : route.query.sessionId;
+  return id && id !== 'undefined' && id !== 'null' ? id : undefined;
 });
 const conversationsList = computed(() => sessionStore.sessionList);
 const loadMoreLoading = computed(() => sessionStore.isLoadingMore);

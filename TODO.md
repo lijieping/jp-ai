@@ -8,8 +8,7 @@
 
 ## 当前 change 遗留（从 add-task-lifecycle 移出）
 
-- [ ] reaper 的 TIMEOUT 转换缺 attempt 上限，反复卡死的任务会无限重投，需超限转 failed
-- [ ] checkpoint 异步化收尾：`PyMySQLSaver`→`AsyncMySaver`、`RedisSaver`→`AsyncRedisSaver`、`HybridCheckpointSaver` 方法改 async、main.py lifespan 的 setup 加 await；完成后删掉 infra 的 `MYSQL_URL`、同步 engine/session 和同步 `get_redis_client`
+- [ ] 后续可考虑用 asyncmy 连接池替代 checkpoint"每次执行一条连接"
 - [ ] step 落库粒度：当前每个 token 一行 `agent_task_step`，且 `_flush_entries` 逐行 commit（假批量）；改为按 super-step 聚合 + 真批量 INSERT
 - [ ] 断线补拉接口 `GET /task/{id}/steps?after_seq=N`：当前靠 Stream TTL + DB 历史，暂不需要；如有多客户端/长断线场景再加
 
@@ -39,3 +38,17 @@
 ## 产品能力
 
 - [ ] 助手支持多模态输入与输出（依赖：先完成"场景化配置"，否则接入不顺畅）
+
+## 前端 task 展示约定（已确认）
+
+- user / ai 是 UI 层抽象：user bubble 取 `kind == "user"` 的 step（提交任务时与 task 一起写入，`payload.content` 即 user_content）；assistant bubble 由 steps 聚合
+- step 的 `kind` 有 `user` / `assistant` / `tool`（`done` 只写 Redis Stream 不落库）；正文/推理靠 `payload.node` + `payload.type` 区分
+- AI 正文判定：每轮取最后一个 `payload.node == "model"` 的 step（`updates` 模式 model 节点的 content 是完整回复；多轮 tool 调用时取最后一个）
+- 推理节点：`kind == "tool"` / `payload.type == "node_update"`（以及 Stream 里 `messages` 模式的逐字 token），灰色、带 node 标题、可折叠
+- `messages`（逐字 token，只进 Stream）与 `updates`（model 完整回复，只进 DB）是不同内容，不做去重
+- 历史走 `GET /task/steps?thread_id=`（含 user step；按 `created_at` 排序、`seq` 兜底），流式走 `GET /task/{id}/stream`；按 `seq` 去重，`done` 收尾后刷新详情
+
+## 前端待办
+
+- [ ] 流式断线重连：目前 onerror 直接关闭，未用 `last_id` 续传
+- [ ] 历史分页：`/task/steps` 一次返回整条会话，长会话需加分页或按需加载
